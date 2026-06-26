@@ -47,23 +47,58 @@ export function GetAPIList(root : string) : any
             {
                 if (symbol.isMixin)
                     return;
+                let funcNamespace = symbol.namespace ? symbol.namespace.getQualifiedNamespace() + "::" : "";
                 list.push({
                     "type": "function",
                     "label": symbol.name+"()",
                     "id": symbol.id.toString(),
-                    "data": ["function", symbol.namespace.getQualifiedNamespace() + "::" + symbol.name, symbol.id],
+                    "data": ["function", funcNamespace + symbol.name, symbol.id],
                 });
             }
             else if (symbol instanceof typedb.DBProperty)
             {
+                let propNamespace = symbol.namespace ? symbol.namespace.getQualifiedNamespace() + "::" : "";
                 list.push({
                     "type": "property",
                     "label": symbol.name,
-                    "id": symbol.namespace.getQualifiedNamespace() + "::" + symbol.name,
-                    "data": ["global", symbol.namespace.getQualifiedNamespace() + "::" + symbol.name],
+                    "id": propNamespace + symbol.name,
+                    "data": ["global", propNamespace + symbol.name],
                 });
             }
         });
+
+        // If this namespace shadows a type (class), also include the type's
+        // own member functions and properties so they show up in the API tree
+        if (type instanceof typedb.DBNamespace && type.isShadowingType())
+        {
+            let shadowedType = type.getShadowedType();
+            if (shadowedType)
+            {
+                shadowedType.forEachSymbol(function (symbol : typedb.DBSymbol)
+                {
+                    if (symbol instanceof typedb.DBMethod)
+                    {
+                        if (symbol.isMixin)
+                            return;
+                        list.push({
+                            "type": "function",
+                            "label": symbol.name+"()",
+                            "id": symbol.id.toString(),
+                            "data": ["method", shadowedType.getQualifiedTypenameInNamespace(null), symbol.name, symbol.id],
+                        });
+                    }
+                    else if (symbol instanceof typedb.DBProperty)
+                    {
+                        list.push({
+                            "type": "property",
+                            "label": symbol.name,
+                            "id": shadowedType.getQualifiedTypenameInNamespace(null) + "." + symbol.name,
+                            "data": ["property", shadowedType.getQualifiedTypenameInNamespace(null), symbol.name],
+                        });
+                    }
+                });
+            }
+        }
     }
 
     if (!root)
@@ -147,7 +182,7 @@ export function GetAPIDetails(data : any) : any
             details += method.args[0].typename;
             details += ".";
         }
-        else
+        else if (method.namespace)
         {
             details += method.namespace.getQualifiedNamespace();
             details += "::";
@@ -190,7 +225,7 @@ export function GetAPIDetails(data : any) : any
             if (symbol instanceof typedb.DBProperty)
             {
                 let details = "```angelscript_snippet\n"+symbol.format(
-                    symbol.namespace.getQualifiedNamespace()+"::"
+                    symbol.namespace ? symbol.namespace.getQualifiedNamespace()+"::" : ""
                 )+"\n```\n";
                 details += documentation.FormatPropertyDocumentation(symbol.documentation);
 

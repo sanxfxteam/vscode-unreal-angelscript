@@ -463,6 +463,10 @@ class ASApiTreeProvider implements vscode.TreeDataProvider<ASApiItem> {
       }
 
       return items;
+    }).then(undefined, function (err: any) {
+      // Never let a failed request leave the tree spinning forever.
+      console.error("Angelscript API request failed:", err);
+      return [];
     });
   }
 

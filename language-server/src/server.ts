@@ -1032,6 +1032,8 @@ connection.onRequest("angelscript/getAPI", (root : string) : any => {
     function timerFunc(resolve : any, reject : any, triesLeft : number) {
         if (typedb.HasTypesFromUnreal())
             return resolve(api_docs.GetAPIList(root));
+        if (triesLeft <= 0)
+            return resolve([]);
         setTimeout(function() { timerFunc(resolve, reject, triesLeft-1); }, 100);
     }
     let promise = new Promise<any>(function(resolve, reject)
@@ -1048,6 +1050,8 @@ connection.onRequest("angelscript/getAPISearch", (filter : string) : any => {
     function timerFunc(resolve : any, reject : any, triesLeft : number) {
         if (typedb.HasTypesFromUnreal())
             return resolve(api_docs.GetAPISearch(filter));
+        if (triesLeft <= 0)
+            return resolve([]);
         setTimeout(function() { timerFunc(resolve, reject, triesLeft-1); }, 100);
     }
     let promise = new Promise<any>(function(resolve, reject)
@@ -1064,6 +1068,8 @@ connection.onRequest("angelscript/getAPIDetails", (root : any) : any => {
     function timerFunc(resolve : any, reject : any, triesLeft : number) {
         if (typedb.HasTypesFromUnreal())
             return resolve(api_docs.GetAPIDetails(root));
+        if (triesLeft <= 0)
+            return resolve("");
         setTimeout(function() { timerFunc(resolve, reject, triesLeft-1); }, 100);
     }
     let promise = new Promise<any>(function(resolve, reject)
