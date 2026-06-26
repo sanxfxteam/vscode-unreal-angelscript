@@ -76,12 +76,11 @@ namespace Sort
     export const Local = "4";
     export const Keyword_Expected = "8a";
     export const Keyword = "8b";
-    export const ImportModule = "8c";
     export const MemberProp_Direct = "a";
     export const MemberProp_Parent = "c";
-    export const MemberProp_Direct_Expected = "6";
+    export const MemberProp_Direct_Expected = "6a";
     export const MemberProp_Parent_Expected = "7";
-    export const Method_Direct_Expected = "8a";
+    export const Method_Direct_Expected = "6b";
     export const Method_Parent_Expected = "9";
     export const Method_Direct = "b";
     export const Method_Parent = "d";
@@ -97,7 +96,6 @@ namespace Sort
     export const Typename_CommonObject = "fd";
     export const Typename = "fe";
     export const Typename_Expected = "3";
-    export const Unimported = "x";
     export const Method_Override_Snippet = "0";
     export const Namespace_Unexpected = "z";
     export const Snippet = "z";
@@ -212,10 +210,6 @@ export function Complete(asmodule: scriptfiles.ASModule, position: Position): Ar
         AddCompletionsForNamingSomethingNew(context, completions);
         return completions;
     }
-
-    // Add completions from import statements
-    if (AddCompletionsFromImportStatement(context, completions))
-        return completions;
 
     // Add completions from unreal macro specifiers
     if (AddCompletionsFromUnrealMacro(context, completions))
@@ -426,7 +420,8 @@ function GenerateCompletionArguments(context: CompletionContext): CompletionArgu
                     }
                     else
                     {
-                        args.nodesForPositionalArguments.push(argnode);
+                        if (!args.isAfterNamedArgument)
+                            args.nodesForPositionalArguments.push(argnode);
                     }
                 }
             }
@@ -743,25 +738,80 @@ function AddCompletionsFromCallSignature(context: CompletionContext, completions
         }
         else
         {
-            for (let arg of activeMethod.args)
+            let argumentNames = [];
+            for (let func of context.subOuterFunctions)
             {
-                // Skip named arguments we've already seen
-                if (argContext.usedArgumentNames.indexOf(arg.name) != -1)
+                // Check if this is a valid overload to be completing arguments of,
+                // or if it's already excluded from previous arguments.
+                let argumentIndex = context.subOuterArgumentIndex;
+                let argumentOffset = 0;
+
+                if (func.isMixin)
+                {
+                    argumentOffset = 1;
+                    argumentIndex += 1;
+                }
+
+                let overloadIsValid = true;
+                for (let usedName of argContext.usedArgumentNames)
+                {
+                    let foundArg = -1;
+                    for (let argIndex = argumentOffset; argIndex < func.args.length; ++argIndex)
+                    {
+                        if (func.args[argIndex].name == usedName)
+                        {
+                            foundArg = argIndex;
+                            break;
+                        }
+                    }
+
+                    if (foundArg == -1)
+                    {
+                        overloadIsValid = false;
+                        break;
+                    }
+                }
+
+                if (!overloadIsValid)
                     continue;
 
-                let complStr = arg.name+" =";
-                if (CanCompleteTo(context, complStr))
+                for (let i = 0; i < func.args.length; ++i)
                 {
-                    completions.push({
-                        label: complStr,
-                        insertText: complStr+" ",
-                        documentation: <MarkupContent> {
-                            kind: MarkupKind.Markdown,
-                            value: "```angelscript_snippet\n"+complStr+"\n\n```"
-                        },
-                        kind: CompletionItemKind.Snippet,
-                        sortText: Sort.Snippet,
-                    });
+                    let arg = func.args[i];
+
+                    if (argumentIndex < argContext.nodesForPositionalArguments.length)
+                    {
+                        if (i < argumentIndex)
+                            continue;
+                    }
+                    else
+                    {
+                        if (i < argContext.nodesForPositionalArguments.length)
+                            continue;
+                    }
+
+                    // Skip named arguments we've already seen
+                    if (argContext.usedArgumentNames.indexOf(arg.name) != -1)
+                        continue;
+                    if (argumentNames.indexOf(arg.name) != -1)
+                        continue;
+
+                    let complStr = arg.name+" =";
+                    if (CanCompleteTo(context, complStr))
+                    {
+                        completions.push({
+                            label: complStr,
+                            insertText: complStr+" ",
+                            documentation: <MarkupContent> {
+                                kind: MarkupKind.Markdown,
+                                value: "```angelscript_snippet\n"+complStr+"\n\n```"
+                            },
+                            kind: CompletionItemKind.Snippet,
+                            sortText: Sort.Snippet,
+                        });
+                    }
+
+                    argumentNames.push(arg.name);
                 }
             }
         }
@@ -849,38 +899,6 @@ function AddCompletionsForNamingSomethingNew(context : CompletionContext, comple
     }
 
     return true;
-}
-
-function AddCompletionsFromImportStatement(context : CompletionContext, completions : Array<CompletionItem>) : boolean
-{
-    if (context.statement && context.statement.ast && context.statement.ast.type == scriptfiles.node_types.ImportStatement)
-    {
-        let complString = "";
-        if(context.completingSymbol)
-            complString = context.completingSymbol;
-
-        let untilDot = "";
-        let dotPos = complString.lastIndexOf(".");
-        if (dotPos != -1)
-            untilDot = complString.substr(0, dotPos+1);
-
-        for (let asmodule of scriptfiles.GetAllLoadedModules())
-        {
-            if (CanCompleteStringTo(complString, asmodule.modulename))
-            {
-                completions.push({
-                    label: asmodule.modulename,
-                    kind: CompletionItemKind.File,
-                    filterText: asmodule.modulename.substr(untilDot.length),
-                    insertText: asmodule.modulename.substr(untilDot.length),
-                    sortText: Sort.ImportModule,
-                });
-            }
-        }
-        return true;
-    }
-
-    return false;
 }
 
 function AddCompletionsFromUnrealMacro(context : CompletionContext, completions : Array<CompletionItem>) : boolean
@@ -1176,6 +1194,59 @@ function AddCompletionsFromKeywords(context : CompletionContext, completions : A
             "property"
         ], completions);
 
+        if (context.baseStatement && context.baseStatement.next
+            && context.baseStatement.next instanceof scriptfiles.ASStatement
+            && context.baseStatement.next.ast
+        )
+        {
+            let nextNode = context.baseStatement.next.ast;
+
+            // We might be typing UCLASS in front of a class
+            if (nextNode.type == scriptfiles.node_types.ClassDefinition && !nextNode.macro)
+            {
+                if (CanCompleteToOnlyStart(context, "UCLASS"))
+                {
+                    completions.push({
+                            label: "UCLASS()",
+                            kind: CompletionItemKind.Snippet,
+                            sortText: Sort.Keyword_Expected,
+                    });
+
+                    completions.push({
+                            label: "UCLASS(Abstract)",
+                            kind: CompletionItemKind.Snippet,
+                            sortText: Sort.Keyword_Expected,
+                    });
+                }
+            }
+
+            // We might be typing USTRUCT in front of a struct
+            if (nextNode.type == scriptfiles.node_types.StructDefinition && !nextNode.macro)
+            {
+                if (CanCompleteToOnlyStart(context, "USTRUCT"))
+                {
+                    completions.push({
+                            label: "USTRUCT()",
+                            kind: CompletionItemKind.Snippet,
+                            sortText: Sort.Keyword_Expected,
+                    });
+                }
+            }
+
+            // We might be typing UENUM in front of a struct
+            if (nextNode.type == scriptfiles.node_types.EnumDefinition && !nextNode.macro)
+            {
+                if (CanCompleteToOnlyStart(context, "UENUM"))
+                {
+                    completions.push({
+                            label: "UENUM()",
+                            kind: CompletionItemKind.Snippet,
+                            sortText: Sort.Keyword_Expected,
+                    });
+                }
+            }
+        }
+
         if (CanCompleteTo(context, "UCLASS"))
         {
             completions.push({
@@ -1280,6 +1351,37 @@ function AddCompletionsFromKeywords(context : CompletionContext, completions : A
                             sortText: Sort.Keyword,
                     });
                     context.forceCaseInsensitive = true;
+
+                    // Add some potentially helpful snippets for common UPROPERTY specifiers
+                    completions.push({
+                            label: "UPROPERTY()",
+                            kind: CompletionItemKind.Snippet,
+                            sortText: Sort.Keyword,
+                    });
+
+                    if (context.scope && context.scope.getDatabaseType() && context.scope.getDatabaseType().inheritsFrom("AActor"))
+                    {
+                        completions.push({
+                                label: "UPROPERTY(DefaultComponent)",
+                                kind: CompletionItemKind.Snippet,
+                                sortText: Sort.Keyword,
+                        });
+                    }
+
+                    if (context.scope && context.scope.getDatabaseType() && context.scope.getDatabaseType().inheritsFrom("UUserWidget"))
+                    {
+                        completions.push({
+                                label: "UPROPERTY(BindWidget)",
+                                kind: CompletionItemKind.Snippet,
+                                sortText: Sort.Keyword,
+                        });
+                    }
+
+                    completions.push({
+                            label: "UPROPERTY(EditAnywhere)",
+                            kind: CompletionItemKind.Snippet,
+                            sortText: Sort.Keyword,
+                    });
                 }
             }
         }
@@ -1301,6 +1403,19 @@ function AddCompletionsFromKeywords(context : CompletionContext, completions : A
                                 sortText: Sort.Keyword,
                         });
                         context.forceCaseInsensitive = true;
+
+                        // Add some potentially helpful snippets for common UFUNCTION specifiers
+                        completions.push({
+                                label: "UFUNCTION()",
+                                kind: CompletionItemKind.Snippet,
+                                sortText: Sort.Keyword,
+                        });
+
+                        completions.push({
+                                label: "UFUNCTION(BlueprintEvent)",
+                                kind: CompletionItemKind.Snippet,
+                                sortText: Sort.Keyword,
+                        });
                     }
                 }
             }
@@ -1327,6 +1442,13 @@ function AddCompletionsFromKeywords(context : CompletionContext, completions : A
                             sortText: Sort.Keyword,
                     });
                     context.forceCaseInsensitive = true;
+
+                    // Add some potentially helpful snippets for common UFUNCTION specifiers
+                    completions.push({
+                            label: "UFUNCTION()",
+                            kind: CompletionItemKind.Snippet,
+                            sortText: Sort.Keyword,
+                    });
                 }
             }
         }
@@ -1445,6 +1567,12 @@ export function AddCompletionsFromType(context : CompletionContext, curtype : ty
     let scopeType = context.scope ? context.scope.getParentType() : null;
     let props = new Set<string>();
 
+    // If we're completing from the 'this' scope, prioritize our members over our parents' members
+    // If we're completing a member access, prefer members from the childmost type over the parents
+    let preferInType = scopeType;
+    if (context.priorType && context.priorType instanceof typedb.DBType)
+        preferInType = context.priorType;
+
     let expectedSubclassOf : string = null;
     if (context.expectedType && context.expectedType.templateBaseType && context.expectedType.templateBaseType == "TSubclassOf")
     {
@@ -1494,7 +1622,7 @@ export function AddCompletionsFromType(context : CompletionContext, curtype : ty
                     else
                         compl.sortText = Sort.EnumValue+sortNumber;
                 }
-                else if (prop.containingType == scopeType)
+                else if (prop.containingType == preferInType)
                     compl.sortText = Sort.MemberProp_Direct;
                 else
                     compl.sortText = Sort.MemberProp_Parent;
@@ -1521,7 +1649,7 @@ export function AddCompletionsFromType(context : CompletionContext, curtype : ty
                     else
                         compl.sortText = Sort.EnumValue_Expected+sortNumber;
                 }
-                else if (prop.containingType && prop.containingType == scopeType)
+                else if (prop.containingType && prop.containingType == preferInType)
                     compl.sortText = Sort.MemberProp_Direct_Expected;
                 else if (prop.containingType)
                     compl.sortText = Sort.MemberProp_Parent_Expected;
@@ -1568,12 +1696,12 @@ export function AddCompletionsFromType(context : CompletionContext, curtype : ty
                                     description: func.returnType,
                                 },
                                 commitCharacters: [".", ";", ","],
-                                filterText: GetSymbolFilterText(context, func),
+                                filterText: GetPropertyAccessorFilterText(context, func),
                         };
 
                         if (func.containingType)
                         {
-                            if (func.containingType == scopeType)
+                            if (func.containingType == preferInType)
                                 compl.sortText = Sort.MemberProp_Direct;
                             else
                                 compl.sortText = Sort.MemberProp_Parent;
@@ -1590,7 +1718,7 @@ export function AddCompletionsFromType(context : CompletionContext, curtype : ty
                             if (func.containingType || !func.namespace.isRootNamespace())
                                 context.completionsMatchingExpected.push(compl);
 
-                            if (func.containingType && func.containingType == scopeType)
+                            if (func.containingType && func.containingType == preferInType)
                                 compl.sortText = Sort.MemberProp_Direct_Expected;
                             else if (func.containingType)
                                 compl.sortText = Sort.MemberProp_Parent_Expected;
@@ -1618,13 +1746,13 @@ export function AddCompletionsFromType(context : CompletionContext, curtype : ty
                                     description: func.args[0].typename,
                                 },
                                 commitCharacters: [".", ";", ","],
-                                filterText: GetSymbolFilterText(context, func),
-                                sortText: (func.containingType == scopeType) ? "a" : "b",
+                                filterText: GetPropertyAccessorFilterText(context, func),
+                                sortText: (func.containingType == preferInType) ? "a" : "b",
                         };
 
                         if (func.containingType)
                         {
-                            if (func.containingType == scopeType)
+                            if (func.containingType == preferInType)
                                 compl.sortText = Sort.MemberProp_Direct;
                             else
                                 compl.sortText = Sort.MemberProp_Parent;
@@ -1641,7 +1769,7 @@ export function AddCompletionsFromType(context : CompletionContext, curtype : ty
                             if (func.containingType || !func.namespace.isRootNamespace())
                                 context.completionsMatchingExpected.push(compl);
 
-                            if (func.containingType && func.containingType == scopeType)
+                            if (func.containingType && func.containingType == preferInType)
                                 compl.sortText = Sort.MemberProp_Direct_Expected;
                             else if (func.containingType)
                                 compl.sortText = Sort.MemberProp_Parent_Expected;
@@ -1657,7 +1785,9 @@ export function AddCompletionsFromType(context : CompletionContext, curtype : ty
                 }
             }
 
-            if(!func.name.startsWith("op") && (!func.isBlueprintEvent || showEvents))
+            if(!func.name.startsWith("op")
+                && (!func.isBlueprintEvent || showEvents)
+                && (!func.isProperty || !func.declaredModule))
             {
                 let commitChars = ["("];
                 if (func.isConstructor)
@@ -1668,12 +1798,12 @@ export function AddCompletionsFromType(context : CompletionContext, curtype : ty
                         kind: func.isBlueprintEvent ? CompletionItemKind.Event : CompletionItemKind.Method,
                         commitCharacters: commitChars,
                         filterText: GetSymbolFilterText(context, func),
-                        sortText: (func.containingType == scopeType) ? "a" : "b",
+                        sortText: (func.containingType == preferInType) ? "a" : "b",
                 };
 
                 if (func.containingType)
                 {
-                    if (func.containingType == scopeType)
+                    if (func.containingType == preferInType)
                         compl.sortText = Sort.Method_Direct;
                     else
                         compl.sortText = Sort.Method_Parent;
@@ -1690,7 +1820,7 @@ export function AddCompletionsFromType(context : CompletionContext, curtype : ty
                     if (func.containingType || !func.namespace.isRootNamespace() || func.isConstructor)
                         context.completionsMatchingExpected.push(compl);
 
-                    if (func.containingType && func.containingType == scopeType)
+                    if (func.containingType && func.containingType == preferInType)
                         compl.sortText = Sort.Method_Direct_Expected;
                     else if (func.containingType)
                         compl.sortText = Sort.Method_Parent_Expected;
@@ -1966,7 +2096,6 @@ export function AddMixinCompletions(context : CompletionContext, completions : A
     if (context.priorType instanceof typedb.DBNamespace)
         return;
 
-    // Not yet imported mixin functions
     let mixinsForType : typedb.DBType = context.priorType;
     if (!mixinsForType)
         mixinsForType = context.scope.getParentType();
@@ -2115,6 +2244,16 @@ function GetSymbolFilterText(context : CompletionContext, symbol : typedb.DBSymb
     if (!symbol.keywords)
         return undefined;
     return [symbol.name, ...symbol.keywords].join(" ");
+}
+
+function GetPropertyAccessorFilterText(context : CompletionContext, symbol : typedb.DBMethod) : string | undefined
+{
+    if (!symbol.declaredModule)
+        return GetSymbolFilterText(context, symbol);
+    let propertyFilter = `${symbol.name} Get${symbol.name} Set${symbol.name}`;
+    if (!symbol.keywords)
+        return propertyFilter;
+    return [propertyFilter, ...symbol.keywords].join(" ");
 }
 
 function GetTypenamePriority(context : CompletionContext, type : typedb.DBType) : string
@@ -2950,19 +3089,6 @@ function ExtractPriorExpressionAndSymbol(context : CompletionContext, node : any
                 context.completingSymbol = node.name.value;
             else
                 context.completingSymbol = "";
-            return true;
-        }
-        break;
-        case scriptfiles.node_types.ImportStatement:
-        {
-            context.priorExpression = null;
-            context.priorType = null;
-            context.isNamingSomethingNew = false;
-            if (node.children && node.children[0])
-            {
-                context.completingNode = node.children[0];
-                context.completingSymbol = node.children[0].value;
-            }
             return true;
         }
         break;
@@ -4137,7 +4263,7 @@ function AddMethodOverrideSnippets(context : CompletionContext, completions : Ar
             return;
         if (method.name && CanCompleteTo(context, method.name))
             includeParamsOnly = true;
-        if (method.returnType && CanCompleteTo(context, method.returnType))
+        if (method.returnType && CanCompleteToOnlyStart(context, method.returnType))
             includeReturnType = true;
         if (method.isPrivate)
             return;
@@ -4180,6 +4306,7 @@ function AddMethodOverrideSnippets(context : CompletionContext, completions : Ar
 
         if (includeParamsOnly)
         {
+            let filterText = method.name;
             if (!hasReturnType)
             {
                 complEdits = complEdits.concat(
@@ -4191,11 +4318,14 @@ function AddMethodOverrideSnippets(context : CompletionContext, completions : Ar
                         currentIndent + method.returnType+" "
                     )
                 );
+
+                if (includeReturnType)
+                    filterText = method.returnType+" "+filterText;
             }
 
             completions.push({
                 label: method.returnType+" "+method.name+"(...)",
-                filterText: method.name,
+                filterText: filterText,
                 insertText: complStr+"{\n"+currentIndent+superStr,
                 kind: CompletionItemKind.Snippet,
                 data: ["decl_snippet", method.containingType.name, method.name, method.id],
@@ -4679,7 +4809,7 @@ function AddCompletionsFromAccessSpecifiers(context : CompletionContext, complet
                         kind: CompletionItemKind.Method,
                         data: ["global_func", sym.namespace.getQualifiedNamespace(), sym.name, sym.id],
                         commitCharacters: [",", ";"],
-                        sortText: Sort.Unimported,
+                        sortText: Sort.Snippet,
                     };
 
                     compl.labelDetails = <CompletionItemLabelDetails>
