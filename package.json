@@ -1,12 +1,12 @@
 {
-    "name": "unreal-angelscript",
-    "displayName": "Unreal Angelscript",
+    "name": "unreal-angelscript-shiva",
+    "displayName": "Unreal Angelscript (Shiva)",
     "description": "Language Server and Debug Adapter for use with the UnrealEngine-Angelscript plugin from https://github.com/Hazelight/UnrealEngine-Angelscript",
     "version": "1.9.3",
-    "publisher": "Hazelight",
+    "publisher": "belong-studios",
     "icon": "resources/angelscript_unreal.png",
     "engines": {
-        "vscode": "^1.65.0"
+        "vscode": "^1.82.0"
     },
     "categories": [
         "Programming Languages",
@@ -14,7 +14,12 @@
     ],
     "activationEvents": [
         "onDebug",
-        "onLanguage:angelscript"
+        "onLanguage:angelscript",
+        "onLanguageModelTool:angelscript-searchAPI",
+        "onLanguageModelTool:angelscript-getTypeInfo",
+        "onLanguageModelTool:angelscript-findSymbols",
+        "onLanguageModelTool:angelscript-getTypeHierarchy",
+        "onLanguageModelTool:angelscript-getDiagnostics"
     ],
     "repository": {
         "type": "git",
@@ -25,8 +30,13 @@
         "languageModelTools": [
             {
                 "name": "angelscript-searchAPI",
+                "tags": ["angelscript", "unreal"],
                 "displayName": "Search AngelScript API",
-                "modelDescription": "Search the Unreal Engine AngelScript API for classes, functions, properties, and namespaces. Returns matching symbols with their types and brief descriptions. Use when needing to find specific UE functionality or understand available APIs.",
+                "userDescription": "Search the AngelScript/Unreal Engine API for available symbols",
+                "modelDescription": "Search the Unreal Engine AngelScript API for classes, functions, properties, and namespaces matching a query. Returns matching symbols with their types and brief descriptions. Use when needing to find specific UE functionality or understand available APIs.",
+                "icon": "$(search)",
+                "canBeReferencedInPrompt": true,
+                "toolReferenceName": "searchAPI",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -42,8 +52,13 @@
             },
             {
                 "name": "angelscript-getTypeInfo",
+                "tags": ["angelscript", "unreal"],
                 "displayName": "Get Type Information",
+                "userDescription": "Get detailed type information for an AngelScript type",
                 "modelDescription": "Get detailed information about an AngelScript/Unreal type including its methods, properties, inheritance hierarchy, and documentation. Use when needing to understand a specific class or struct.",
+                "icon": "$(symbol-struct)",
+                "canBeReferencedInPrompt": true,
+                "toolReferenceName": "typeInfo",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -59,8 +74,13 @@
             },
             {
                 "name": "angelscript-findSymbols",
+                "tags": ["angelscript", "workspace"],
                 "displayName": "Find Workspace Symbols",
+                "userDescription": "Find symbols defined in the workspace's AngelScript files",
                 "modelDescription": "Search for symbols (classes, functions, variables) defined in the current AngelScript project. Use when needing to find project-specific code rather than engine APIs.",
+                "icon": "$(symbol-file)",
+                "canBeReferencedInPrompt": true,
+                "toolReferenceName": "findSymbols",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -76,8 +96,13 @@
             },
             {
                 "name": "angelscript-getTypeHierarchy",
+                "tags": ["angelscript", "unreal"],
                 "displayName": "Get Type Hierarchy",
+                "userDescription": "Get the parent/child inheritance hierarchy for an AngelScript type",
                 "modelDescription": "Get the inheritance hierarchy for an AngelScript type - both parent classes (supertypes) and child classes (subtypes). Use when needing to understand class relationships or find derived classes.",
+                "icon": "$(type-hierarchy)",
+                "canBeReferencedInPrompt": true,
+                "toolReferenceName": "typeHierarchy",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -102,8 +127,13 @@
             },
             {
                 "name": "angelscript-getDiagnostics",
+                "tags": ["angelscript", "workspace"],
                 "displayName": "Get File Diagnostics",
+                "userDescription": "Get errors/warnings for an AngelScript file",
                 "modelDescription": "Get current errors and warnings for an AngelScript file. Use when needing to understand what issues exist in a file.",
+                "icon": "$(issues)",
+                "canBeReferencedInPrompt": true,
+                "toolReferenceName": "diagnostics",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
