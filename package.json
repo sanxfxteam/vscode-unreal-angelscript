@@ -2,7 +2,7 @@
     "name": "unreal-angelscript-shiva",
     "displayName": "Unreal Angelscript (Shiva)",
     "description": "Language Server and Debug Adapter for use with the UnrealEngine-Angelscript plugin from https://github.com/Hazelight/UnrealEngine-Angelscript",
-    "version": "1.9.3",
+    "version": "1.9.4",
     "publisher": "belong-studios",
     "icon": "resources/angelscript_unreal.png",
     "engines": {
@@ -306,6 +306,11 @@
                         "**/.plastic/**"
                     ],
                     "description": "Glob patterns to ignore when searching for script files to parse."
+                },
+                "UnrealAngelscript.indexAllProjectRoots": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "With several Unreal project folders in the workspace (git worktrees of one project, for example), parse the scripts of all of them. Off: only the first project folder is parsed, as the server talks to one editor."
                 },
                 "UnrealAngelscript.codeLenses.showCreateBlueprintClasses": {
                     "type": "array",

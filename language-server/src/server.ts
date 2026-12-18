@@ -46,7 +46,9 @@ import * as colorpicker from './color_picker';
 import * as typehierarchy from './type_hierarchy';
 import * as api_docs from './api_docs';
 import * as fs from 'fs';
+import * as path from 'path';
 import {glob} from 'glob';
+const minimatch : (path : string, pattern : string, options? : any) => boolean = require('minimatch');
 
 import {
     Message, MessageType, readMessages, buildGoTo,
@@ -295,10 +297,58 @@ connect_unreal();
 let shouldSendDiagnosticRelatedInformation: boolean = false;
 let RootUris : string[] = [];
 
+// The package.json default of UnrealAngelscript.scriptIgnorePatterns, for clients that send no initializationOptions.
+const DefaultScriptIgnorePatterns = ["**/Saved/**", "**/.plastic/**"];
+let ScriptIgnorePatterns : string[] = DefaultScriptIgnorePatterns;
+// The folders whose scripts are indexed (forward slashes, lower case), for the file watcher.
+let IndexedRootPaths : string[] = [];
+
 // These should all be optional extras, i.e. the server should still function normally if it's undefined.
 type InitializationOptions = {
-    additionalScriptRootFolders?: WorkspaceFolder[]
+    additionalScriptRootFolders?: WorkspaceFolder[],
+    // The ignore patterns at start: the settings only arrive with the first didChangeConfiguration, after the index.
+    scriptIgnorePatterns?: string[],
+    // False (default): with several Unreal project folders in the workspace, only the first one is indexed.
+    indexAllProjectRoots?: boolean,
 } | undefined;
+
+// An Unreal project folder: a .uproject in it or in one of its direct subfolders.
+function IsUnrealProjectRoot(rootPath : string) : boolean
+{
+    try
+    {
+        let entries = fs.readdirSync(rootPath, { withFileTypes: true });
+        if (entries.some(entry => entry.isFile() && entry.name.endsWith(".uproject")))
+            return true;
+        for (let entry of entries)
+        {
+            if (!entry.isDirectory() || entry.name.startsWith("."))
+                continue;
+            try
+            {
+                if (fs.readdirSync(path.join(rootPath, entry.name)).some(name => name.endsWith(".uproject")))
+                    return true;
+            }
+            catch {}
+        }
+    }
+    catch {}
+    return false;
+}
+
+function NormalizePath(fsPath : string) : string
+{
+    return fsPath.replace(/\\/g, "/").toLowerCase();
+}
+
+// A watched file the initial index would not have read: outside the indexed folders, or matching an ignore pattern.
+function IsSkippedScriptPath(fsPath : string) : boolean
+{
+    let normalized = NormalizePath(fsPath);
+    if (IndexedRootPaths.length != 0 && !IndexedRootPaths.some(root => normalized.startsWith(root + "/")))
+        return true;
+    return ScriptIgnorePatterns.some(pattern => minimatch(normalized, pattern.toLowerCase(), { dot: true }));
+}
 
 // After the server has started the client sends an initialize request. The server receives
 // in the passed params the rootPath of the workspace plus the client capabilities.
@@ -319,6 +369,21 @@ connection.onInitialize((_params): InitializeResult => {
 
     const initializationOptions = _params.initializationOptions as InitializationOptions;
 
+    if (initializationOptions?.scriptIgnorePatterns)
+        ScriptIgnorePatterns = initializationOptions.scriptIgnorePatterns;
+
+    // Every project folder holds the same classes (git worktrees of one project): indexing several declares each class
+    // once per folder, and the server only talks to one editor. Folders without a project are kept when none has one.
+    if (!initializationOptions?.indexAllProjectRoots)
+    {
+        let projectRoots = Roots.filter(root => IsUnrealProjectRoot(root));
+        if (projectRoots.length > 1)
+            connection.console.log("Indexing only the first Unreal project folder " + projectRoots[0]
+                + ", skipped: " + projectRoots.slice(1) + " (UnrealAngelscript.indexAllProjectRoots to index all)");
+        if (projectRoots.length > 0)
+            Roots = [projectRoots[0]];
+    }
+
     const additionalFolders = initializationOptions?.additionalScriptRootFolders;
     if (additionalFolders) {
         for (let scriptRootPath of additionalFolders) {
@@ -331,6 +396,8 @@ connection.onInitialize((_params): InitializeResult => {
     }
 
     connection.console.log("Workspace roots: " + Roots);
+    connection.console.log("Script ignore patterns: " + ScriptIgnorePatterns);
+    IndexedRootPaths = Roots.map(root => NormalizePath(root).replace(/\/$/, ""));
 
     //connection.console.log("RootPath: "+RootPath);
     //connection.console.log("RootUri: "+RootUri+" from "+_params.rootUri);
@@ -340,7 +407,7 @@ connection.onInitialize((_params): InitializeResult => {
     for (let RootPath of Roots)
     {
         let globOptions: glob.IOptions = {
-            ignore: settings?.scriptIgnorePatterns || []
+            ignore: ScriptIgnorePatterns
         };
         glob(RootPath + "/**/*.as", globOptions, function (err: any, files: any)
         {
@@ -613,6 +680,8 @@ scriptdiagnostics.OnDiagnosticsChanged( function (uri : string, diagnostics : Ar
 connection.onDidChangeWatchedFiles((_change) => {
     for(let change of _change.changes)
     {
+        if (IsSkippedScriptPath(getPathName(change.uri)))
+            continue;
         let module = scriptfiles.GetOrCreateModule(getModuleName(change.uri), getPathName(change.uri), change.uri);
         if (module)
         {
@@ -1009,10 +1078,12 @@ function getModuleName(uri : string) : string
 {
     let modulename = decodeURIComponent(uri);
 
-    // This assumes all relative paths are globally unique.
+    // This assumes all relative paths are globally unique. A root matches on a folder boundary only: ".../Playable" is
+    // not the root of ".../Playable-yamato/...".
     for (let rootUri of RootUris) {
-        if (modulename.startsWith(rootUri)) {
-            modulename = modulename.replace(rootUri, "");
+        let prefix = rootUri.endsWith("/") ? rootUri : rootUri + "/";
+        if (modulename.startsWith(prefix)) {
+            modulename = modulename.substring(prefix.length);
             break;
         }
     }
@@ -1271,6 +1342,9 @@ connection.onDidChangeConfiguration(function (change : DidChangeConfigurationPar
     settings = settingsObject.UnrealAngelscript;
     if (!settings)
         return;
+
+    if (settings.scriptIgnorePatterns)
+        ScriptIgnorePatterns = settings.scriptIgnorePatterns;
 
     let diagnosticSettings = scriptdiagnostics.GetDiagnosticSettings();
     let dirtyDiagnostics = false;

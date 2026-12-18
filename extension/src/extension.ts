@@ -78,9 +78,15 @@ export function activate(context: ExtensionContext) {
   };
 
   // Options to control the language client
+  let config = workspace.getConfiguration("UnrealAngelscript");
   let clientOptions: LanguageClientOptions = {
     // Register the server for plain text documents
     documentSelector: [{ scheme: "file", language: "angelscript" }],
+    // Read by the server before its first index (the settings themselves arrive after it).
+    initializationOptions: {
+      scriptIgnorePatterns: config.get<string[]>("scriptIgnorePatterns"),
+      indexAllProjectRoots: config.get<boolean>("indexAllProjectRoots"),
+    },
     synchronize: {
       fileEvents: workspace.createFileSystemWatcher("**/*.as"),
       configurationSection: "UnrealAngelscript",
