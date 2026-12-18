@@ -86,6 +86,7 @@ export function activate(context: ExtensionContext) {
     initializationOptions: {
       scriptIgnorePatterns: config.get<string[]>("scriptIgnorePatterns"),
       indexAllProjectRoots: config.get<boolean>("indexAllProjectRoots"),
+      parseAllScripts: config.get<boolean>("parseAllScripts"),
     },
     synchronize: {
       fileEvents: workspace.createFileSystemWatcher("**/*.as"),

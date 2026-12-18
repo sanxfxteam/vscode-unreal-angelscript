@@ -302,6 +302,88 @@ const DefaultScriptIgnorePatterns = ["**/Saved/**", "**/.plastic/**"];
 let ScriptIgnorePatterns : string[] = DefaultScriptIgnorePatterns;
 // The folders whose scripts are indexed (forward slashes, lower case), for the file watcher.
 let IndexedRootPaths : string[] = [];
+// False: files are read and pre-parsed at start, and parsed only when opened or needed (no project-wide diagnostics).
+let ParseAllScripts = true;
+// On demand: files parsed for searches are unparsed a while after the last one, when no search runs.
+let ActiveSearches = 0;
+let UnparseTimer : any = null;
+const UnparseDelayMs = Number(process.env.AS_LS_UNPARSE_DELAY_MS) || 20000;
+
+function ScheduleUnparse()
+{
+    if (ParseAllScripts)
+        return;
+    if (UnparseTimer)
+        clearTimeout(UnparseTimer);
+    UnparseTimer = setTimeout(function()
+    {
+        UnparseTimer = null;
+        if (ActiveSearches != 0 || IsServicingQueues)
+        {
+            ScheduleUnparse();
+            return;
+        }
+        let count = scriptfiles.UnparseUnneededModules();
+        if (count != 0)
+            connection.console.log("Unparsed " + count + " script files no open file needs");
+    }, UnparseDelayMs);
+}
+
+// Runs a references or rename generator to its end; finish turns its result into the reply.
+function RunSearch(generator : any, finish : (value : any) => any) : any
+{
+    if (!ParseAllScripts)
+        ActiveSearches += 1;
+    function step() : { done : boolean, value? : any }
+    {
+        let result : any;
+        try
+        {
+            result = generator.next();
+        }
+        catch (error)
+        {
+            EndSearch();
+            throw error;
+        }
+        if (result && (result.value || result.done))
+        {
+            EndSearch();
+            return { done: true, value: result.value ? finish(result.value) : null };
+        }
+        return { done: false };
+    }
+    function EndSearch()
+    {
+        if (ParseAllScripts)
+            return;
+        ActiveSearches = Math.max(0, ActiveSearches - 1);
+        ScheduleUnparse();
+    }
+
+    let first = step();
+    if (first.done)
+        return first.value;
+    return new Promise((resolve, reject) => {
+        let timerHandle = setInterval(function()
+        {
+            try
+            {
+                let next = step();
+                if (next.done)
+                {
+                    clearInterval(timerHandle);
+                    resolve(next.value);
+                }
+            }
+            catch (error)
+            {
+                clearInterval(timerHandle);
+                reject(error);
+            }
+        }, 1);
+    });
+}
 
 // These should all be optional extras, i.e. the server should still function normally if it's undefined.
 type InitializationOptions = {
@@ -310,6 +392,8 @@ type InitializationOptions = {
     scriptIgnorePatterns?: string[],
     // False (default): with several Unreal project folders in the workspace, only the first one is indexed.
     indexAllProjectRoots?: boolean,
+    // False: parse a file only when it is opened or another file needs it; much less memory, diagnostics for open files only.
+    parseAllScripts?: boolean,
 } | undefined;
 
 // An Unreal project folder: a .uproject in it or in one of its direct subfolders.
@@ -371,6 +455,12 @@ connection.onInitialize((_params): InitializeResult => {
 
     if (initializationOptions?.scriptIgnorePatterns)
         ScriptIgnorePatterns = initializationOptions.scriptIgnorePatterns;
+    if (initializationOptions?.parseAllScripts === false)
+    {
+        ParseAllScripts = false;
+        scriptfiles.SetParseOnDemand(true);
+        connection.console.log("Parsing scripts on demand: diagnostics for open files only");
+    }
 
     // Every project folder holds the same classes (git worktrees of one project): indexing several declares each class
     // once per folder, and the server only talks to one editor. Folders without a project are kept when none has one.
@@ -515,13 +605,20 @@ function TickQueues()
         {
             if (!LoadQueue[LoadQueueIndex].loaded)
                 scriptfiles.UpdateModuleFromDisk(LoadQueue[LoadQueueIndex]);
-            ParseQueue.push(LoadQueue[LoadQueueIndex]);
+            if (ParseAllScripts)
+                ParseQueue.push(LoadQueue[LoadQueueIndex]);
         }
     }
     else if (LoadQueue.length != 0)
     {
         LoadQueue = [];
         LoadQueueIndex = 0;
+        // On demand: the files opened or needed so far still go through post-process and resolve, which the
+        // Unreal types arriving during the load could not start.
+        if (!ParseAllScripts)
+            ParseQueue.push(...scriptfiles.GetAllParsedModules().filter(module => module.isOpened));
+        if (ParseQueue.length == 0)
+            scriptfiles.SetInitialParseDone();
     }
     else if (ParseQueueIndex < ParseQueue.length)
     {
@@ -607,9 +704,11 @@ function DirtyAllDiagnostics()
     if (IsServicingQueues)
         return;
 
-    // Update diagnostics on all modules
+    // Update diagnostics on all modules (on demand: the open ones)
     let moduleIndex = 0;
     let moduleList = scriptfiles.GetAllLoadedModules();
+    if (!ParseAllScripts)
+        moduleList = moduleList.filter(module => module.isOpened);
     let timerHandle = setInterval(UpdateDiagnostics, 1);
 
     function UpdateDiagnostics()
@@ -637,9 +736,11 @@ function ReResolveAllModules()
 
     scriptfiles.ClearAllResolvedModules();
 
-    // Update diagnostics on all modules
+    // Update diagnostics on all modules (on demand: re-resolve the open ones, the others when a search needs them)
     let moduleIndex = 0;
     let moduleList = scriptfiles.GetAllLoadedModules();
+    if (!ParseAllScripts)
+        moduleList = moduleList.filter(module => module.isOpened);
     let timerHandle = setInterval(ReResolveModules, 1);
 
     function ReResolveModules()
@@ -685,8 +786,11 @@ connection.onDidChangeWatchedFiles((_change) => {
         let module = scriptfiles.GetOrCreateModule(getModuleName(change.uri), getPathName(change.uri), change.uri);
         if (module)
         {
+            let wasParsed = module.parsed;
             if (!module.isOpened)
                 scriptfiles.UpdateModuleFromDisk(module);
+            if (!ParseAllScripts && !wasParsed && !module.isOpened)
+                continue;
             scriptfiles.ParseModule(module);
 
             if (CanResolveModules() && ParseQueue.length == 0 && LoadQueue.length == 0)
@@ -802,10 +906,23 @@ connection.onDocumentSymbol((_params : DocumentSymbolParams) : DocumentSymbol[] 
 });
 
 connection.onWorkspaceSymbol((_params : WorkspaceSymbolParams) : WorkspaceSymbol[] => {
+    if (!ParseAllScripts)
+    {
+        scriptfiles.ParseModulesMatchingQuery(_params.query);
+        ScheduleUnparse();
+    }
     return scriptsymbols.WorkspaceSymbols(_params.query);
 });
 
 connection.onWorkspaceSymbolResolve((symbol : WorkspaceSymbol) : WorkspaceSymbol => {
+    // On demand: the file declaring it may have been unparsed since the query
+    if (!ParseAllScripts)
+    {
+        let name = Array.isArray(symbol.data) ? symbol.data[0] : symbol.data;
+        if (typeof name === "string")
+            scriptfiles.ParseModulesDeclaring(name);
+        ScheduleUnparse();
+    }
     return scriptsymbols.ResolveWorkspaceSymbol(symbol);
 });
 
@@ -817,22 +934,7 @@ connection.onReferences(function (params : ReferenceParams) : Location[] | Thena
         return null;
 
     let generator = scriptreferences.FindReferences(params.textDocument.uri, params.position);
-    let result = generator.next();
-    if (result && result.value)
-        return result.value;
-
-    return new Promise((resolve, reject) => {
-        let timerHandle = setInterval(MakeProgress, 1);
-        function MakeProgress()
-        {
-            let result = generator.next();
-            if (result && result.value)
-            {
-                clearInterval(timerHandle);
-                resolve(result.value);
-            }
-        }
-    });
+    return RunSearch(generator, (references) => references);
 });
 
 connection.onPrepareRename(function (params : PrepareRenameParams) : Range | ResponseError<void>
@@ -859,22 +961,12 @@ connection.onRenameRequest(function (params : RenameParams) : WorkspaceEdit | Th
         return null;
 
     let generator = scriptreferences.PerformRename(params.textDocument.uri, params.position, params.newName);
-    return new Promise((resolve, reject) => {
-        let timerHandle = setInterval(MakeProgress, 1);
-        function MakeProgress()
-        {
-            let result = generator.next();
-            if (result && result.value)
-            {
-                clearInterval(timerHandle);
-
-                let workspaceEdit : WorkspaceEdit = {};
-                workspaceEdit.changes = {};
-                for (let [uri, edits] of result.value)
-                    workspaceEdit.changes[uri] = edits;
-                resolve(workspaceEdit);
-            }
-        }
+    return RunSearch(generator, (edits) => {
+        let workspaceEdit : WorkspaceEdit = {};
+        workspaceEdit.changes = {};
+        for (let [uri, fileEdits] of edits)
+            workspaceEdit.changes[uri] = fileEdits;
+        return workspaceEdit;
     });
 });
 
@@ -1079,10 +1171,12 @@ function getModuleName(uri : string) : string
     let modulename = decodeURIComponent(uri);
 
     // This assumes all relative paths are globally unique. A root matches on a folder boundary only: ".../Playable" is
-    // not the root of ".../Playable-yamato/...".
+    // not the root of ".../Playable-yamato/...". Case is ignored, as in module lookups: clients write the drive as
+    // C: or c%3A, and the startup scan gets c: from the workspace folder's path.
+    let lowerName = modulename.toLowerCase();
     for (let rootUri of RootUris) {
         let prefix = rootUri.endsWith("/") ? rootUri : rootUri + "/";
-        if (modulename.startsWith(prefix)) {
+        if (lowerName.startsWith(prefix.toLowerCase())) {
             modulename = modulename.substring(prefix.length);
             break;
         }
@@ -1334,6 +1428,7 @@ connection.onDidCloseTextDocument(function (params : DidCloseTextDocumentParams)
     let asmodule = scriptfiles.GetModuleByUri(params.textDocument.uri);
     if (asmodule)
         asmodule.isOpened = false;
+    ScheduleUnparse();
 });
 
 connection.onDidChangeConfiguration(function (change : DidChangeConfigurationParams)

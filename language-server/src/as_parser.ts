@@ -973,6 +973,158 @@ function EnsureTypeHierarchyFullyParsed(dbtype : typedb.DBType) : boolean
     return newTypesLoaded;
 }
 
+// On-demand parsing: files are only parsed when opened or needed, so searches parse the files that mention a name first.
+export let ParseOnDemand = false;
+export function SetParseOnDemand(onDemand : boolean)
+{
+    ParseOnDemand = onDemand;
+}
+
+// The names a reference to the symbol can be written as: an accessor is used without its Get/Set prefix.
+export function SymbolSearchNames(symbolName : string) : Array<string>
+{
+    let names = [symbolName];
+    if (/^(Get|Set)./.test(symbolName))
+        names.push(symbolName.substring(3));
+    else
+        names.push("Get" + symbolName, "Set" + symbolName);
+    return names;
+}
+
+export function ModuleMentions(module : ASModule, names : Array<string>) : boolean
+{
+    if (!module.content)
+        return false;
+    return names.some(name => module.content.indexOf(name) != -1);
+}
+
+// Parse every unparsed file whose text mentions one of the names, and the superclasses of its classes, so subclasses
+// and overrides are known, also behind a class in between that never writes the name.
+export function ParseModulesMentioning(names : Array<string>)
+{
+    let parsed = new Array<ASModule>();
+    for (let [_, module] of ModuleDatabase)
+    {
+        if (module.parsed || !module.loaded || !module.exists)
+            continue;
+        if (!ModuleMentions(module, names))
+            continue;
+        ParseModule(module);
+        PostProcessModuleTypes(module);
+        parsed.push(module);
+    }
+    for (let module of parsed)
+    {
+        for (let dbtype of module.types)
+            EnsureTypeHierarchyFullyParsed(dbtype);
+    }
+}
+
+// On-demand parsing: unparse every parsed file that no open file needs, back to its state at start (text read and
+// pre-parsed). Kept: open files, the files they depend on, and the files declaring the superclasses of those,
+// recursively, so an open file never loses a type it was resolved against. A kept file that is not open goes back to
+// unresolved: its own dependencies may be unparsed, and it is resolved again when a search needs it.
+// Returns how many files were unparsed.
+export function UnparseUnneededModules() : number
+{
+    let needed = new Set<ASModule>();
+    let stack = new Array<ASModule>();
+    for (let [_, module] of ModuleDatabase)
+    {
+        if (!module.isOpened)
+            continue;
+        stack.push(module);
+        for (let dependency of module.moduleDependencies)
+            stack.push(dependency);
+    }
+    while (stack.length != 0)
+    {
+        let module = stack.pop();
+        if (needed.has(module))
+            continue;
+        needed.add(module);
+        for (let dbtype of module.types)
+        {
+            if (!dbtype.supertype)
+                continue;
+            let superType = typedb.LookupType(dbtype.namespace, dbtype.supertype);
+            if (superType && superType.declaredModule)
+                stack.push(GetModule(superType.declaredModule));
+        }
+    }
+
+    let count = 0;
+    for (let [_, module] of ModuleDatabase)
+    {
+        if (needed.has(module) && !module.isOpened && module.resolved)
+        {
+            module.resolved = false;
+            module.semanticSymbols = [];
+            module.delegateBinds = [];
+            module.annotatedFunctionCalls = [];
+            module.moduleDependencies.clear();
+        }
+        if (!module.parsed || needed.has(module) || !module.filename)
+            continue;
+        UpdateModuleFromDisk(module);
+        module.cachedStatements = null;
+        module.rootscope = null;
+        count += 1;
+    }
+    return count;
+}
+
+// On-demand parsing: parse the files that declare a type, namespace or global function of this name.
+export function ParseModulesDeclaring(identifier : string)
+{
+    let modules = PreParsedIdentifiersInModules.get(identifier);
+    if (!modules)
+        return;
+    for (let module of [...modules])
+    {
+        if (module.parsed || !module.loaded || !module.exists)
+            continue;
+        ParseModule(module);
+        PostProcessModuleTypes(module);
+    }
+}
+
+const MaxFilesParsedForMemberQuery = 200;
+
+// On-demand parsing: parse the modules a workspace symbol query can match (pre-parsed type and
+// function names; the text for queries long enough to match members), so their types are in the database.
+export function ParseModulesMatchingQuery(query : string)
+{
+    query = query.toLowerCase();
+    if (query.length == 0)
+        return;
+    let pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    let byText = new Array<ASModule>();
+    for (let [_, module] of ModuleDatabase)
+    {
+        if (module.parsed || !module.loaded || !module.exists)
+            continue;
+        if (module.preParsedIdentifiers.some(identifier => identifier.toLowerCase().indexOf(query) != -1))
+        {
+            ParseModule(module);
+            PostProcessModuleTypes(module);
+        }
+        else if (query.length >= 5 && pattern.test(module.content))
+        {
+            byText.push(module);
+        }
+    }
+    // Members only match through the text: a query found in most files (a project prefix) would parse them all
+    if (byText.length <= MaxFilesParsedForMemberQuery)
+    {
+        for (let module of byText)
+        {
+            ParseModule(module);
+            PostProcessModuleTypes(module);
+        }
+    }
+}
+
 // Update a module with new transient content
 export function UpdateModuleFromContent(module : ASModule, content : string)
 {

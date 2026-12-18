@@ -68,6 +68,10 @@ export function* FindReferences(uri : string, position : Position) : any
 
     let considerModules : Array<scriptfiles.ASModule> = null;
 
+    let searchNames = scriptfiles.SymbolSearchNames(findSymbol.symbol_name);
+    if (scriptfiles.ParseOnDemand && findSymbol.type != scriptfiles.ASSymbolType.AccessSpecifier)
+        scriptfiles.ParseModulesMentioning(searchNames);
+
     // Some symbol types only need to be searched within the current file
     if (findSymbol.type == scriptfiles.ASSymbolType.AccessSpecifier)
         considerModules = [asmodule];
@@ -151,7 +155,10 @@ export function* FindReferences(uri : string, position : Position) : any
         if (auxSymbols)
         {
             for (let auxSym of auxSymbols)
+            {
                 searchForTypes.add(auxSym.container_type);
+                searchNames.push(auxSym.symbol_name);
+            }
         }
     }
 
@@ -159,6 +166,10 @@ export function* FindReferences(uri : string, position : Position) : any
     let parseCount = 0;
     for (let checkmodule of considerModules)
     {
+        // A file that never writes the name holds no reference to it; resolving it would parse its dependencies for nothing
+        if (scriptfiles.ParseOnDemand && checkmodule != asmodule && !scriptfiles.ModuleMentions(checkmodule, searchNames))
+            continue;
+
         // Count how much parsing we're doing
         parseCount += 1;
 
@@ -511,6 +522,10 @@ export function* PerformRename(uri : string, position : Position, baseReplaceWit
 
         let considerModules : Array<scriptfiles.ASModule> = null;
 
+        let searchNames = scriptfiles.SymbolSearchNames(findSymbol.symbol_name);
+        if (scriptfiles.ParseOnDemand && findSymbol.type != scriptfiles.ASSymbolType.AccessSpecifier)
+            scriptfiles.ParseModulesMentioning(searchNames);
+
         // Some symbol types only need to be searched within the current file
         if (findSymbol.type == scriptfiles.ASSymbolType.AccessSpecifier)
             considerModules = [asmodule];
@@ -521,6 +536,8 @@ export function* PerformRename(uri : string, position : Position, baseReplaceWit
         for (let checkmodule of considerModules)
         {
             if (!checkmodule.exists)
+                continue;
+            if (scriptfiles.ParseOnDemand && checkmodule != asmodule && !scriptfiles.ModuleMentions(checkmodule, searchNames))
                 continue;
 
             // Count how much parsing we're doing

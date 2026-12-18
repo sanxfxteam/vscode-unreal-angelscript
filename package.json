@@ -2,7 +2,7 @@
     "name": "unreal-angelscript-shiva",
     "displayName": "Unreal Angelscript (Shiva)",
     "description": "Language Server and Debug Adapter for use with the UnrealEngine-Angelscript plugin from https://github.com/Hazelight/UnrealEngine-Angelscript",
-    "version": "1.9.4",
+    "version": "1.9.5",
     "publisher": "belong-studios",
     "icon": "resources/angelscript_unreal.png",
     "engines": {
@@ -311,6 +311,11 @@
                     "type": "boolean",
                     "default": false,
                     "description": "With several Unreal project folders in the workspace (git worktrees of one project, for example), parse the scripts of all of them. Off: only the first project folder is parsed, as the server talks to one editor."
+                },
+                "UnrealAngelscript.parseAllScripts": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Parse every script at start, for project-wide diagnostics. Off: scripts are parsed when opened or needed by another file, and searches parse the files that mention the name; uses several times less memory, diagnostics cover open files only. Needs a window reload."
                 },
                 "UnrealAngelscript.codeLenses.showCreateBlueprintClasses": {
                     "type": "array",
@@ -819,6 +824,7 @@
         "watch:language-server": "cd language-server && node esbuild.js --watch",
         "postinstall": "cd extension && npm install && cd ../language-server && npm install && cd ..",
         "pegjs:compile": "cd language-server/pegjs && peggy angelscript.pegjs --allowed-start-rules start,start_global,start_class,start_enum",
+        "test": "npm run compile:language-server && node --test language-server/test/smoke.test.js",
         "pegjs:test": "cd language-server/pegjs && peggy angelscript.pegjs --allowed-start-rules start,start_global,start_class,start_enum --trace --test-file test.as -S start"
     }
 }
